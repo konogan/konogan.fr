@@ -1,4 +1,4 @@
-name: Deploy konogan.fr to Freebox (tar optimized)
+name: Deploy konogan to Freebox (rsync)
 
 on:
   push:
@@ -6,51 +6,30 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-24.04
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Create site archive
+      - name: Prepare site
         run: |
-          echo "Creating compressed tar archive..."
-          tar -czf site_html.tar.gz --exclude='.DS_Store' index.html robots.txt sitemap.xml css js imgs cv
+          mkdir _site
+          cp -r index.html robots.txt sitemap.xml css js imgs cv _site/
+          find _site -name .DS_Store -delete
 
-      - name: Upload archive to Freebox /tmp
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          port: 2222
-          source: "site_html.tar.gz"
-          target: "/home/freebox/tmp"
-          overwrite: true
-          rm: false
-          debug: true
-
-      - name: Deploy site and restart Nginx container
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          port: 2222
-          script: |
-            echo "[konogan] Cleaning target directory..."
-            sudo rm -rf /opt/docker/konogan/html
-            sudo mkdir -p /opt/docker/konogan/html
-            sudo chown -R $USER:$USER /opt/docker/konogan/html
-            sudo chmod -R 755 /opt/docker/konogan/html
-
-            echo "[konogan] Extracting new content..."
-            tar -xzf /home/freebox/tmp/site_html.tar.gz -C /opt/docker/konogan/html
-            rm /home/freebox/tmp/site_html.tar.gz
-
-            echo "[konogan] Restarting Nginx container..."
-            sudo docker compose -f /opt/docker/konogan/docker-compose.yml restart konogan
-
-            echo "[konogan] Deployment complete."
+      - name: Deploy with rsync
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          test -f _site/index.html   # évite de vider le site si le dossier est absent
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy)
+          echo "[$SSH_HOST]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOk03BnjgOI2KB9bgEuh0IGdd2drWNQem835/pVMX4XP" > ~/.ssh/known_hosts
+          rsync -rlz --checksum --delete --chmod=D2775,F664 \
+            -e "ssh -i ~/.ssh/deploy -p 2222" \
+            _site/ "deploy@$SSH_HOST:./"
